@@ -27,6 +27,8 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run test:types
+      # every release plugin must load from the project root, the way semantic-release loads them
+      - run: npm run test:release
 
   test:
     name: Node ${{ matrix.node }}
