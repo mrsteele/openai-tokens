@@ -17,6 +17,9 @@
 //   encoding         - the tiktoken encoding the model uses.
 //   type             - 'chat', 'embedding' or 'completion'.
 //   deprecated       - true when OpenAI lists the model as deprecated or shut down.
+//   longContext      - (optional) surcharge when a request's input exceeds `threshold` tokens:
+//                      the whole request is billed at `input`x input/cached and `output`x output rates.
+//   batchCachedInput - (optional) false when the Batch/Flex tiers give no cache discount.
 
 const M = 1000000
 // toPrecision trims float noise (0.1 / 1e6 would otherwise be 1.0000000000000001e-7)
@@ -32,7 +35,9 @@ const define = ({
   encoding = 'o200k_base',
   type = 'chat',
   deprecated = false,
-  vision
+  vision,
+  longContext,
+  batchCachedInput
 }) => {
   const entry = {
     tokens: maxInput ?? context,
@@ -49,15 +54,23 @@ const define = ({
   if (vision) {
     entry.vision = vision
   }
+  if (longContext) {
+    entry.longContext = longContext
+  }
+  if (batchCachedInput === false) {
+    entry.batchCachedInput = false
+  }
   return entry
 }
 
-// GPT-5.4 and newer flagship models: 1,050,000 context, 128,000 output, 922,000 input.
-const frontier = (input, cached, output, extra = {}) => define({ context: 1050000, maxInput: 922000, maxOutput: 128000, input, cached, output, ...extra })
+// Prompts over 272K input tokens cost 2x input (and cached input) and 1.5x output for the whole request.
+const LONG_CONTEXT = { threshold: 272000, input: 2, output: 1.5 }
+// GPT-5.4 and newer flagship models: 1,050,000 context, 128,000 output, 922,000 input, long-context pricing.
+const frontier = (input, cached, output, extra = {}) => define({ context: 1050000, maxInput: 922000, maxOutput: 128000, input, cached, output, longContext: LONG_CONTEXT, ...extra })
 // GPT-5 through GPT-5.3 class models: 400,000 context, 128,000 output, 272,000 input.
 const gpt5 = (input, cached, output, extra = {}) => define({ context: 400000, maxInput: 272000, maxOutput: 128000, input, cached, output, ...extra })
 // GPT-4.1 family: 1,047,576 context, 32,768 output.
-const gpt41 = (input, cached, output, extra = {}) => define({ context: 1047576, maxInput: 1047576, maxOutput: 32768, input, cached, output, ...extra })
+const gpt41 = (input, cached, output, extra = {}) => define({ context: 1047576, maxInput: 1047576, maxOutput: 32768, input, cached, output, batchCachedInput: false, ...extra })
 // o-series reasoning models: 200,000 context, 100,000 output.
 const reasoning = (input, cached, output, extra = {}) => define({ context: 200000, maxInput: 200000, maxOutput: 100000, input, cached, output, ...extra })
 // Legacy cl100k models where the whole window is shared between input and output.
@@ -104,14 +117,14 @@ const modelCatalog = {
   'gpt-4.1-nano': gpt41(0.1, 0.025, 0.4, { deprecated: true }),
 
   // GPT-4o family
-  'gpt-4o': define({ context: 128000, maxInput: 128000, maxOutput: 16384, input: 2.5, cached: 1.25, output: 10, deprecated: true }),
-  'gpt-4o-mini': define({ context: 128000, maxInput: 128000, maxOutput: 16384, input: 0.15, cached: 0.075, output: 0.6, deprecated: true, vision: { base: 2833, tile: 5667 } }),
+  'gpt-4o': define({ context: 128000, maxInput: 128000, maxOutput: 16384, input: 2.5, cached: 1.25, output: 10, deprecated: true, batchCachedInput: false }),
+  'gpt-4o-mini': define({ context: 128000, maxInput: 128000, maxOutput: 16384, input: 0.15, cached: 0.075, output: 0.6, deprecated: true, batchCachedInput: false, vision: { base: 2833, tile: 5667 } }),
   'chatgpt-4o-latest': define({ context: 128000, maxInput: 128000, maxOutput: 16384, input: 5, output: 15, deprecated: true }),
 
   // o-series reasoning models
   o1: reasoning(15, 7.5, 60, { deprecated: true }),
   'o1-pro': reasoning(150, null, 600, { deprecated: true }),
-  o3: reasoning(2, 0.5, 8, { deprecated: true }),
+  o3: reasoning(2, 0.5, 8, { deprecated: true, batchCachedInput: false }),
   'o3-pro': reasoning(20, null, 80, { deprecated: true }),
   'o3-mini': reasoning(1.1, 0.55, 4.4, { deprecated: true }),
   'o4-mini': reasoning(1.1, 0.275, 4.4, { deprecated: true }),

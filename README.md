@@ -25,7 +25,8 @@ estimateCost('gpt-6.2-sol', { inputTokens: 23, outputTokens: 400 }).total // 0.0
 - 🎯 **Matches the API.** Chat and tool-definition counts match the `prompt_tokens` OpenAI reports. The test suite checks them against OpenAI's published reference numbers.
 - 🆕 **Current models.** Ships limits and prices for 50+ models, from GPT-6.2 back to `text-davinci`, with the right tokenizer for each one.
 - 💰 **Cost estimates.** Prices input, cached input and output tokens. You can pass a `usage` object straight from an API response.
-- ✂️ **Fits prompts.** Truncates chat history and embedding input to a model's window, and routes each request to the cheapest model it fits in.
+- ✂️ **Fits prompts.** Truncates Chat Completions, Responses API and embedding requests to a model's window, keeping tool calls with their results. Routes each request to the cheapest model it fits in.
+- 🧩 **Chunks text.** Splits documents for embeddings and retrieval at natural boundaries, with optional overlap.
 - 🪶 **Small and local.** One runtime dependency ([js-tiktoken](https://github.com/dqbd/tiktoken)). Tokenizers load lazily. Works offline and never sends your data anywhere.
 - 🟦 **Typed.** Ships its own TypeScript declarations and works with both `import` and `require`.
 
@@ -41,6 +42,7 @@ Requires Node.js 20 or newer.
 
 - [Counting tokens](#counting-tokens)
 - [Estimating cost](#estimating-cost)
+- [Chunking text](#chunking-text)
 - [Fitting prompts: truncate, validate, dynamic](#fitting-prompts)
 - [The client](#the-client)
 - [Models](#models)
@@ -110,6 +112,31 @@ countToolTokens(tools, 'gpt-4o')                  // tools only
 
 Both Chat Completions (`{ type: 'function', function: {...} }`) and Responses API (`{ type: 'function', name, ... }`) tool shapes work.
 
+### Whole requests
+
+`countRequestTokens` counts any request body: Chat Completions, Responses API or Embeddings.
+
+```js
+import { countRequestTokens } from 'openai-tokens'
+
+countRequestTokens({
+  model: 'gpt-6.2-sol',
+  instructions: 'Be brief.',
+  input: [
+    { role: 'user', content: 'What is the weather in Paris?' },
+    { type: 'function_call', call_id: 'c1', name: 'get_weather', arguments: '{"city":"Paris"}' },
+    { type: 'function_call_output', call_id: 'c1', output: '18°C, sunny' }
+  ],
+  tools
+})
+```
+
+The request type is detected from the body; `getRequestKind(body)` returns `'chat'`, `'responses'` or `'embedding'`.
+
+- **Responses API** bodies are always counted as billed: instructions, message overhead, function calls and their outputs, and tools. Reasoning items and built-in tool calls (web search, file search) are kept but not counted.
+- **Chat Completions** bodies count message content only, as in 3.0. Add `opts: { exact: true }` to count them as billed. This becomes the default in 4.0.
+- **Embeddings** count every input, including inputs passed as token ids.
+
 ### Images
 
 ```js
@@ -142,7 +169,43 @@ const response = await openai.chat.completions.create({ model: 'gpt-6.2-sol', me
 const { total } = estimateCost(response.model, response.usage)
 ```
 
-Cached tokens are treated as part of the input tokens, as the API reports them. Models without a cache discount charge cached tokens at the full input price. Prices are the standard-tier, short-context rates; batch, flex and long-context (over 272K input) pricing are not modelled.
+Cached tokens are treated as part of the input tokens, as the API reports them. Models without a cache discount charge cached tokens at the full input price.
+
+**Pricing tiers.** Pass `{ tier: 'batch' }` or `{ tier: 'flex' }` for the Batch API or Flex processing. Both cost half the standard price. On older models (GPT-4.1, GPT-4o, o3), batch has no cache discount, so cached tokens cost the discounted input price.
+
+```js
+estimateCost('gpt-5.5', usage, { tier: 'batch' })
+```
+
+**Long context.** GPT-5.4 and newer flagship models charge more when a request's input is over 272K tokens. The whole request is billed at 2× input and cached rates and 1.5× output, and the result shows `longContext: true`. This also applies on the batch and flex tiers.
+
+Fast mode (formerly priority) is priced per model and is not modelled.
+
+## Chunking text
+
+`chunkText` splits a document into pieces that each fit a token budget, for embeddings and retrieval (RAG):
+
+```js
+import { chunkText } from 'openai-tokens'
+
+const chunks = chunkText(longDocument, {
+  model: 'text-embedding-3-small', // picks the tokenizer (default)
+  maxTokens: 512,                  // most tokens per chunk (default)
+  overlap: 50                      // trailing context repeated at the start of the next chunk (default 0)
+})
+```
+
+Chunks break at the largest natural boundary that fits, trying in turn:
+
+- paragraphs
+- lines
+- sentences
+- clauses
+- words
+
+A chunk is only cut in the middle of a word when a single word is longer than `maxTokens`. Overlap carries whole sentences when they fit, and otherwise the last few words.
+
+Each chunk is measured with the real tokenizer, so none goes over `maxTokens`. With no overlap, `chunks.join('')` gives back exactly the original text. Pass `separators` to split on your own boundaries, largest first.
 
 ## Fitting prompts
 
@@ -150,8 +213,13 @@ Cached tokens are treated as part of the input tokens, as the API reports them. 
 
 `truncateWrapper` makes a request fit its model, or your own `limit`:
 
-- **Chat:** removes the oldest `user` and `assistant` messages in pairs until the rest fits. System messages are never removed, and your original array is never modified.
-- **Embeddings:** trims each `input` string to the limit.
+- **Chat Completions and Responses API:** removes the oldest user turn and the oldest assistant turn together until the rest fits.
+  - System and developer messages (and `instructions`) are never removed.
+  - A tool call is always removed together with its results, so the API never sees a tool result without its call.
+  - A reasoning item stays with the item that follows it.
+  - A plain-text Responses API `input` that is too long is shortened.
+  - Your original body is never modified.
+- **Embeddings:** trims each `input` (text or token ids) to the limit.
 
 ```js
 import { truncateWrapper } from 'openai-tokens'
@@ -174,6 +242,14 @@ await fetch('https://api.openai.com/v1/chat/completions', { method: 'POST', head
 ```
 
 ```js
+// Responses API
+truncateWrapper({
+  model: 'gpt-6.2-sol',
+  instructions: 'Always kept.',
+  max_output_tokens: 2000, // kept free for the reply
+  input: conversationItems
+})
+
 // embeddings
 truncateWrapper({
   model: 'text-embedding-3-small',
@@ -195,10 +271,10 @@ validateWrapper({
   messages: [{ role: 'user', content: 'Will this fit?' }],
   opts: { buffer: 500 }
 })
-// { tokenLimit: 127500, tokenTotal: 4, valid: true, cost: 0.00001 }
+// { kind: 'chat', tokenLimit: 127500, tokenTotal: 4, valid: true, cost: 0.00001 }
 ```
 
-`cost` is the input cost in USD.
+`cost` is the input cost in USD. `kind` is the detected request type.
 
 ### Dynamic model routing
 
@@ -232,6 +308,7 @@ Every wrapper accepts `opts`. They are removed before the body is returned.
 | `limit` | number | model max | A stricter token limit. It can tighten the model's window but never widen it. For chat it applies to all messages together; for embeddings it applies to each input. |
 | `buffer` | number | `0` | Tokens to keep free, usually for the reply. The effective limit is `limit - buffer`. |
 | `stringify` | boolean | `false` | Return a JSON string instead of an object. |
+| `exact` | boolean | `false` | Count Chat Completions bodies as billed: message overhead, tool definitions, and keep `max_tokens` / `max_completion_tokens` free when no `buffer` is set. Always on for Responses API bodies, which keep `max_output_tokens` free. Becomes the default in 4.0. |
 
 ## The client
 
@@ -321,8 +398,11 @@ The model helpers are also available on their own at `openai-tokens/models`.
 | `countMessageTokens(messages, model?, { tools? })` | Prompt tokens for chat messages, including overhead. |
 | `countToolTokens(tools, model?)` | Tokens added by function/tool definitions. |
 | `countImageTokens({ width, height, detail }, model?)` | Estimated tokens for one image. |
-| `estimateCost(model, usage)` | `{ input, cachedInput, output, total, ...tokens }` in USD. |
-| `validateWrapper(body)` | `{ tokenLimit, tokenTotal, valid, cost }`. |
+| `countRequestTokens(body)` | Prompt tokens for any request body. |
+| `getRequestKind(body)` | `'chat'`, `'responses'` or `'embedding'`. |
+| `estimateCost(model, usage, { tier? })` | `{ input, cachedInput, output, total, tier, longContext, ...tokens }` in USD. |
+| `chunkText(text, { model?, maxTokens?, overlap?, separators? })` | Text split into chunks of at most `maxTokens`. |
+| `validateWrapper(body)` | `{ kind, tokenLimit, tokenTotal, valid, cost }`. |
 | `validateMessage(text, model?)` | `true` if the text fits the model. |
 | `truncateWrapper(body)` | The body, trimmed to fit. |
 | `truncateMessage(text, model?, limit?)` | The text, trimmed to `limit` tokens. |

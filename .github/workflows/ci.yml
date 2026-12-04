@@ -68,7 +68,7 @@ jobs:
           npm pack --dry-run --json > pack.json
           node -e '
             const files = require("./pack.json")[0].files.map(f => f.path)
-            const required = ["src/index.js", "src/index.d.ts", "src/models.js", "src/models.d.ts", "src/model-data.js", "src/counters.js", "src/encoder.js"]
+            const required = ["src/index.js", "src/index.d.ts", "src/models.js", "src/models.d.ts", "src/model-data.js", "src/counters.js", "src/encoder.js", "src/request.js", "src/chunk.js", "src/content.js"]
             const missing = required.filter(f => !files.includes(f))
             const tests = files.filter(f => f.endsWith(".test.js"))
             console.log(files.join("\n"))

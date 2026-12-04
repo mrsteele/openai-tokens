@@ -1,6 +1,6 @@
 const getModel = require('./models')
 const { encode, getEncodingName } = require('./encoder')
-const { contentToText } = require('./utils')
+const { contentToText } = require('./content')
 
 // Chat formatting overhead, from OpenAI's "How to count tokens with tiktoken" cookbook.
 const TOKENS_PER_MESSAGE = 3
@@ -161,6 +161,9 @@ const countMessageTokens = (messages = [], model, { tools } = {}) => {
     if (message.name) {
       total += TOKENS_PER_NAME + textTokens(message.name, model)
     }
+    if (typeof message.tool_call_id === 'string') {
+      total += textTokens(message.tool_call_id, model)
+    }
     if (Array.isArray(message.tool_calls)) {
       total += toolCallTokens(message.tool_calls, model)
     }
@@ -183,20 +186,37 @@ const readUsage = (usage = {}) => ({
   outputTokens: Number(usage.outputTokens ?? usage.output_tokens ?? usage.completion_tokens ?? 0)
 })
 
+// Batch and Flex are billed at a flat 50% of standard rates.
+const TIERS = { standard: 1, batch: 0.5, flex: 0.5 }
+
 /**
  * Estimates the USD cost of a request.
  * Cached tokens are treated as part of the input tokens, as the OpenAI API reports them.
+ * Models with long-context pricing bill the whole request at higher rates when input exceeds their threshold.
  * @param {string} model
  * @param {object} usage - `{ inputTokens, cachedInputTokens, outputTokens }` or an OpenAI `usage` object
- * @returns {{ model: string, inputTokens: number, cachedInputTokens: number, outputTokens: number, input: number, cachedInput: number, output: number, total: number }}
+ * @param {{ tier?: 'standard'|'batch'|'flex' }} [options]
+ * @returns {{ model: string, tier: string, longContext: boolean, inputTokens: number, cachedInputTokens: number, outputTokens: number, input: number, cachedInput: number, output: number, total: number }}
  */
-const estimateCost = (model, usage = {}) => {
+const estimateCost = (model, usage = {}, { tier = 'standard' } = {}) => {
+  const discount = TIERS[tier]
+  if (discount == null) {
+    throw new Error(`openai-tokens: unknown pricing tier "${tier}". Use ${Object.keys(TIERS).join(', ')}.`)
+  }
+
   const info = getModel(model)
   const { inputTokens, cachedInputTokens, outputTokens } = readUsage(usage)
   const cached = Math.min(cachedInputTokens, inputTokens)
-  const inputPrice = info.inputPrice ?? info.price ?? 0
-  const cachedPrice = info.cachedInputPrice ?? inputPrice
-  const outputPrice = info.outputPrice ?? 0
+
+  const long = info.longContext && inputTokens > info.longContext.threshold ? info.longContext : null
+  const inputRate = long ? long.input : 1
+  const outputRate = long ? long.output : 1
+
+  const inputPrice = (info.inputPrice ?? info.price ?? 0) * inputRate * discount
+  // some models have no cache discount on batch/flex: cached tokens cost the (discounted) input price
+  const noCacheDiscount = info.cachedInputPrice == null || (discount !== 1 && info.batchCachedInput === false)
+  const cachedPrice = noCacheDiscount ? inputPrice : info.cachedInputPrice * inputRate * discount
+  const outputPrice = (info.outputPrice ?? 0) * outputRate * discount
 
   // round away float noise (0.09999999999999999 -> 0.1)
   const round = (n) => Number(n.toPrecision(12))
@@ -206,6 +226,8 @@ const estimateCost = (model, usage = {}) => {
 
   return {
     model,
+    tier,
+    longContext: Boolean(long),
     inputTokens,
     cachedInputTokens: cached,
     outputTokens,
