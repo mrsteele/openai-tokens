@@ -38,10 +38,11 @@ const limitMessages = (messages, limit) => {
   }
 
   // remove in pair
+  // splice the higher index first so the lower one does not shift (numeric sort, not string sort)
   const slices = [
     messages.findIndex(m => m.role === 'user'),
     messages.findIndex(m => m.role === 'assistant')
-  ].sort().reverse()
+  ].sort((a, b) => b - a)
 
   // no "nothing" found, pair is removable
   if (slices.indexOf(-1) === -1) {

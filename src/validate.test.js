@@ -114,4 +114,21 @@ describe('validateWrapper', () => {
 
     expect(results2.valid).toBe(false)
   })
+
+  test('a custom limit can tighten but never widen the model window', () => {
+    const body = { model: 'gpt-3.5-turbo', messages: [{ role: 'user', content: bigStr }] }
+    expect(validateWrapper({ ...body, opts: { limit: 100000 } })).toMatchObject({ tokenLimit: 4096, valid: false })
+    expect(validateWrapper({ ...body, opts: { limit: 100 } }).tokenLimit).toBe(100)
+  })
+
+  test('applies buffers', () => {
+    const results = validateWrapper({ model: 'gpt-4', opts: { buffer: 1000 }, messages: [{ role: 'user', content: 'hi' }] })
+    expect(results.tokenLimit).toBe(7192)
+  })
+
+  test('knows the newest models', () => {
+    const results = validateWrapper({ model: 'gpt-6.2-astra', messages: [{ role: 'user', content: bigStr }] })
+    expect(results).toMatchObject({ tokenLimit: 922000, valid: true })
+    expect(results.cost).toBeCloseTo(results.tokenTotal * 8e-6)
+  })
 })

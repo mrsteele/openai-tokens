@@ -1,27 +1,118 @@
-name: Continous Integration
+name: CI
 
 on:
   push:
-    branches:
-      - 'source'
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# Cancel superseded runs on the same branch or PR (never cancel a release on main).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  dependabot:
-    name: 'Dependabot'
+  lint:
+    name: Lint and types
     runs-on: ubuntu-latest
-    if: ${{ github.actor == 'dependabot[bot]' && github.event_name == 'pull_request'}}
     steps:
-      - name: Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@v3.1.0
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          github-token: '${{ secrets.GITHUB_TOKEN }}'
-      - name: Enable auto-merge for Dependabot PRs
-        run: gh pr merge --auto --merge "$PR_URL"
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run test:types
+
+  test:
+    name: Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22, 24]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run test:ci
+      - name: Upload coverage
+        if: matrix.node == 24
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
+
+  package:
+    name: Package contents
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # fail if tests leak into the tarball or a runtime file is missing
+      - name: Check npm pack
+        run: |
+          npm pack --dry-run --json > pack.json
+          node -e '
+            const files = require("./pack.json")[0].files.map(f => f.path)
+            const required = ["src/index.js", "src/index.d.ts", "src/models.js", "src/models.d.ts", "src/model-data.js", "src/counters.js", "src/encoder.js"]
+            const missing = required.filter(f => !files.includes(f))
+            const tests = files.filter(f => f.endsWith(".test.js"))
+            console.log(files.join("\n"))
+            if (missing.length || tests.length) {
+              console.error({ missing, tests })
+              process.exit(1)
+            }
+          '
+      - name: Smoke test the packed module
+        run: |
+          npm pack
+          mkdir -p /tmp/smoke && cd /tmp/smoke && npm init -y > /dev/null
+          npm i "$GITHUB_WORKSPACE"/openai-tokens-*.tgz
+          node -e '
+            const t = require("openai-tokens")
+            const m = require("openai-tokens/models")
+            if (t.countTokens("hello world", "gpt-6.2-sol") !== 2) process.exit(1)
+            if (!m("gpt-5.5").tokens) process.exit(1)
+            console.log("ok")
+          '
+
+  release:
+    name: Release
+    needs: [lint, test, package]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create tags and GitHub releases
+      issues: write # comment on released issues
+      pull-requests: write # comment on released PRs
+      id-token: write # npm trusted publishing (OIDC) and provenance
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24 # ships npm 11, which trusted publishing requires
+          cache: npm
+      - run: npm ci
+      - name: Verify dependency signatures
+        run: npm audit signatures
+      - name: Publish with semantic-release
+        run: npx semantic-release
         env:
-          PR_URL: ${{github.event.pull_request.html_url}}
-          GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Optional fallback: only used if npm trusted publishing is not configured.
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}

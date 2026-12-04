@@ -1,427 +1,429 @@
 # openai-tokens
-Accurate token measurment and truncation for OpenAI GPT prompts and embeddings.
 
-[![npm version](https://badge.fury.io/js/openai-tokens.svg)](https://badge.fury.io/js/openai-tokens) [![codecov](https://codecov.io/gh/mrsteele/openai-tokens/branch/main/graph/badge.svg?token=NCG32SMS6Z)](https://codecov.io/gh/mrsteele/openai-tokens)
+**Count, validate, truncate and price OpenAI prompts, with no API calls.**
 
-## Features
+[![npm version](https://img.shields.io/npm/v/openai-tokens.svg)](https://www.npmjs.com/package/openai-tokens)
+[![CI](https://github.com/mrsteele/openai-tokens/actions/workflows/ci.yml/badge.svg)](https://github.com/mrsteele/openai-tokens/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/mrsteele/openai-tokens/branch/main/graph/badge.svg?token=NCG32SMS6Z)](https://codecov.io/gh/mrsteele/openai-tokens)
+[![npm downloads](https://img.shields.io/npm/dm/openai-tokens.svg)](https://www.npmjs.com/package/openai-tokens)
+[![license](https://img.shields.io/npm/l/openai-tokens.svg)](LICENSE)
 
-This package was written by an author who actively uses OpenAI and was running into some limitations. This package helps to get you setup.
+```js
+import { countMessageTokens, estimateCost } from 'openai-tokens'
 
-- 🏃 **FAST** - If you need to run a calculation or truncation quickly, this is the module for you!
-- 🎯 **Accurate** - This module is arguably the MOST accurate utility, using js-tiktoken which matches exact models.
-- 💰 **Cost-Efficient** - Use dynamic wrappers to use appropriate models depending on the prompt size.
-- 😌 **Seamless** - Integration should be simple. Wrappers make this accessible.
-- 🔒 **Secure** - Your data is yours, this library just wants to help.
+const messages = [
+  { role: 'system', content: 'You are a helpful assistant.' },
+  { role: 'user', content: 'How many tokens is this?' }
+]
 
-## Installation
-
+countMessageTokens(messages, 'gpt-6.2-sol') // 23
+estimateCost('gpt-6.2-sol', { inputTokens: 23, outputTokens: 400 }).total // 0.004046 (USD)
 ```
+
+## Why openai-tokens?
+
+- 🎯 **Matches the API.** Chat and tool-definition counts match the `prompt_tokens` OpenAI reports. The test suite checks them against OpenAI's published reference numbers.
+- 🆕 **Current models.** Ships limits and prices for 50+ models, from GPT-6.2 back to `text-davinci`, with the right tokenizer for each one.
+- 💰 **Cost estimates.** Prices input, cached input and output tokens. You can pass a `usage` object straight from an API response.
+- ✂️ **Fits prompts.** Truncates chat history and embedding input to a model's window, and routes each request to the cheapest model it fits in.
+- 🪶 **Small and local.** One runtime dependency ([js-tiktoken](https://github.com/dqbd/tiktoken)). Tokenizers load lazily. Works offline and never sends your data anywhere.
+- 🟦 **Typed.** Ships its own TypeScript declarations and works with both `import` and `require`.
+
+## Install
+
+```sh
 npm i openai-tokens
 ```
 
-## TypeScript
+Requires Node.js 20 or newer.
 
-Bundled declaration files are included. No separate `@types/*` package is required.
+## Contents
 
-## Quick Start
+- [Counting tokens](#counting-tokens)
+- [Estimating cost](#estimating-cost)
+- [Fitting prompts: truncate, validate, dynamic](#fitting-prompts)
+- [The client](#the-client)
+- [Models](#models)
+- [API reference](#api-reference)
+- [Supported models](#supported-models)
+- [Contributing and releases](#contributing-and-releases)
 
-If you are looking for all the bells and whistles provided out of the box, it is recommended to use the `client`.
+## Counting tokens
+
+### Text
 
 ```js
-import { createClient } from 'openai-tokens'
+import { countTokens } from 'openai-tokens'
 
-const client = createClient({
-  key: 'your-openai-key-here',
-  limit: 1000 // Maybe add a limit if you want
-})
-
-const response = await client.gpt('Is this working?')
-console.log(response.content)
-// 'Yes, it seems like we are connected!'
+countTokens('Hello, world!', 'gpt-5.5') // 4
+countTokens('Hello, world!', 'gpt-4')   // 4 (cl100k tokenizer)
 ```
 
-## Use-Cases
+Each model uses its own tokenizer (`o200k_base` for GPT-4o and newer, `cl100k_base` for GPT-4/3.5 and embeddings). Text that looks like a special token, such as `<|endoftext|>`, is counted as plain text instead of throwing.
 
-### Automatically swapping models based on token size
+### Chat messages
 
-If you have too much content in your request, you can change your model dynamically so you use an appropriate size for each request.
+`countMessageTokens` adds the per-message formatting tokens and the reply primer, so the result matches what the Chat Completions API bills as `prompt_tokens`:
 
 ```js
-import { dynamicWrapper } from 'openai-tokens'
+import { countMessageTokens } from 'openai-tokens'
 
-const chat = async (messages = []) => {
-  const body = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    // wrap your original content with minor adjustments
-    body: dynamicWrapper({
-      // we test all models till we find a valid one based on the prompt size
-      model: ['gpt-4.1-mini', 'gpt-4.1'],
-      messages: [{
-        role: 'user',
-        content: 'This prmopt is small, so its going to go with the first one'
-      }],
-      // optional arguments we can also pass in
-      opts: {
-        buffer: 1000, // add a buffer to make sure GPT can respond
-        stringify: true // return the results as a string
+countMessageTokens([
+  { role: 'system', content: 'You translate corporate jargon into plain English.' },
+  { role: 'system', name: 'example_user', content: 'New synergies will help drive top-line growth.' },
+  { role: 'user', content: 'Let us circle back on that.' }
+], 'gpt-6.2-sol')
+```
+
+It understands:
+
+- `name` fields
+- content-part arrays (`{ type: 'text' }`, `{ type: 'input_text' }`, `{ type: 'image_url' }`, `{ type: 'input_image' }`)
+- assistant `tool_calls` (function names and arguments)
+- `null` content
+
+### Tool definitions
+
+Function definitions add tokens to a request too. Pass them as `tools`, or count them on their own:
+
+```js
+import { countMessageTokens, countToolTokens } from 'openai-tokens'
+
+const tools = [{
+  type: 'function',
+  function: {
+    name: 'get_current_weather',
+    description: 'Get the current weather in a given location',
+    parameters: {
+      type: 'object',
+      properties: {
+        location: { type: 'string', description: 'The city and state, e.g. San Francisco, CA' },
+        unit: { type: 'string', enum: ['celsius', 'fahrenheit'] }
       }
-    })
-    ...
-  
-...
+    }
+  }
+}]
+
+countMessageTokens(messages, 'gpt-4o', { tools }) // messages + tools
+countToolTokens(tools, 'gpt-4o')                  // tools only
 ```
 
-### Maintain Chat History
+Both Chat Completions (`{ type: 'function', function: {...} }`) and Responses API (`{ type: 'function', name, ... }`) tool shapes work.
 
-This module will do the math for you. Pass as many messages into your prompt and we will filter out what doesn't fit over time before sending to OpenAI.
+### Images
 
 ```js
-// keep as much history as possible
-await fetch('https://api.openai.com/v1/completions', {
-  body: JSON.stringify(truncateWrapper({
-    model: 'gpt-3.5-turbo',
-    opts: {
-      buffer: 500 // give a buffer so GPT can respond (limit - buffer)!
-    },
-    messages: [{
-      role: 'system',
-      content: 'System messages are always protected from truncation!'
-    }, {
-      role: 'user', // This will be removed (too big), along with a paired assistant message
-      content: bigStr
-    }, {
-      role: 'assistant', // the pair that is removed
-      content: 'Just a small string (does not matter, because we remove in pairs)'
-    }, {
-      role: 'user',
-      content: 'Final user prompt'
-    }]
-  }))
-})
+import { countImageTokens } from 'openai-tokens'
+
+countImageTokens({ width: 1024, height: 1024 })             // 765
+countImageTokens({ width: 1024, height: 1024, detail: 'low' }) // 85
+countImageTokens({ width: 1024, height: 1024 }, 'gpt-4o-mini') // 25501
 ```
 
-### Limit embeddings
+This uses OpenAI's tile method: the image is scaled to fit 2048×2048, then so its short side is at most 768px, and each 512px tile costs a fixed number of tokens. When the size is unknown it assumes a 1024×1024 image. Treat the result as an estimate, because some newer models bill images differently.
 
-Embeddings support a lot of data, and sometimes more data than you have room for. Put all your important information in the input, and this module will truncate was doesn't fit.
+## Estimating cost
 
 ```js
-// protect your requests from going over:
-await fetch('https://api.openai.com/v1/embeddings', {
-  method: 'POST',
-  body: truncateWrapper({
-    mode: 'text-embedding-3-small',
-    opts: {
-      stringify: true // we will even take care of this for you
-    },
-    inputs: ['large data set, pretend this goes on for most of eternity...']
-  })
-})
+import { estimateCost } from 'openai-tokens'
+
+estimateCost('gpt-6.2-sol', { inputTokens: 12000, cachedInputTokens: 8000, outputTokens: 900 })
+// {
+//   model: 'gpt-6.2-sol',
+//   inputTokens: 12000, cachedInputTokens: 8000, outputTokens: 900,
+//   input: 0.008, cachedInput: 0.0008, output: 0.009, total: 0.0178
+// }
 ```
 
-## Complete Usage
-
-### createClient
-
-In an effort to streamline all the utilities into a single opinionated service, you can create a `client` that will determine what is the best model and truncate if needed to fit your needs.
+You can also pass the `usage` object from a response. Chat Completions (`prompt_tokens`, `completion_tokens`, `prompt_tokens_details.cached_tokens`) and Responses API (`input_tokens`, `output_tokens`, `input_tokens_details.cached_tokens`) shapes are both read:
 
 ```js
-import { createClient } from 'openai-tokens'
-
-const client = createClient({
-  // put in your OpenAI key here
-  key: 'your-openai-key-here',
-  // (optional - defaults to 'null') - A limit on the prompts. If `null` it will be the model limit.
-  limit: 1000,
-  // (optional - defaults to `null`) - A buffer on the token count to let GPT respond
-  buffer: 1000,
-  // (optional - defaults below) Pass multiple models for adaptive models based on prompt size
-  gptModels: ['gpt-4.1-mini', 'gpt-4.1']
-})
-
-// single
-await client.gpt('Is this working?')
-// '{ content: 'Yes, it seems like we are connected!' }
-
-// multi
-await client.gpt([{
-  role: 'system',
-  content: 'You are a bot'
-}, {
-  role: 'user',
-  content: 'What is your name?!'
-}])
-// '{ content: 'I am a bot using the model gpt-3.5-turbo.' }
-
-// configurable on an individual basis
-await client.gpt({
-  opts: {
-    // this overrides what was on the client in this instance only
-    buffer: 500
-  },
-  messages: [{
-    role: 'system',
-    content: 'You are a bot'
-  }, {
-    role: 'user',
-    content: 'What is your name?!'
-  }]
-})
-// '{ content: 'A bot using 3.5 turbo!' }
+const response = await openai.chat.completions.create({ model: 'gpt-6.2-sol', messages })
+const { total } = estimateCost(response.model, response.usage)
 ```
 
-#### Options
+Cached tokens are treated as part of the input tokens, as the API reports them. Models without a cache discount charge cached tokens at the full input price. Prices are the standard-tier, short-context rates; batch, flex and long-context (over 272K input) pricing are not modelled.
 
-The client itself can be created and configured with the following options:
-
-* **key** (String) - REQUIRED. This is your key that is provided from OpenAI. Used for all your prompts.
-* **limit** (Int) - The token limit you want to enforce on the messages/input. This is the aggregated results for messages (GPT/Completions), and the individual results for inputs/embeddings which is how they are calculated by OpenAI. Defaults to the model maximum.
-* **buffer** (Int) - The amount of additional restriction you want to apply to the limit. The math equates to `max = limit - buffer`. Defaults to `0`.
-* **json** (Bool) - Automatically returns the response as json. Defaults to `true`.
-* **truncate** (Bool) - Uses some advanced logic to ensure that the prompts fit with the respective models and considers your limits and buffers. Defaults to `true`.
-* **gptModels**: (String[]) - An array of models used for GPT completions. Uses the `validationWrapper` to find the best model to use. Defaults to `['gpt-4.1-mini', 'gpt-4.1']`.
-* **embeddingModels**: (String[]) - An array of models used for Embeddings. Defaults to `['text-embedding-3-small', 'text-embedding-3-large']`.
-
-#### Returns
-
-The client will return two properties:
-
-* **gpt** - Run a GPT completion. Supports a `String`, `Array`, or an `Object` as the argument (see examples below):
-```js
-// String
-await client.gpt('Is this working?')
-
-// Array
-await client.gpt([{
-  role: 'system',
-  content: 'You are a bot'
-}, {
-  role: 'user',
-  content: 'What is your name?!'
-}])
-
-// Object
-await client.gpt({
-  opts: {
-    limit: 500,
-  },
-  messages: [{
-    role: 'system',
-    content: 'You are a bot'
-  }, {
-    role: 'user',
-    content: 'What is your name?!'
-  }]
-})
-```
-* **embed** - Run an Embedding. Supports a `String`, `Array` or an `Object`. See examples below:
-```js
-// String
-await client.embed('Is this working?')
-
-// Array
-await client.embed([
-  'You are a bot',
-  'What is your name?!'
-])
-
-// Object
-await client.embed({
-  opts: {
-    limit: 500,
-  },
-  input: [
-    'You are a bot',
-    'What is your name?!'
-  ]
-})
-```
+## Fitting prompts
 
 ### Truncate
 
-You can use the truncate tools to enforce cutoffs of sentences that are too large. This can be automatically detected or you can provide your own limits. The truncation is programmed to break on a word, not in the middle.
+`truncateWrapper` makes a request fit its model, or your own `limit`:
+
+- **Chat:** removes the oldest `user` and `assistant` messages in pairs until the rest fits. System messages are never removed, and your original array is never modified.
+- **Embeddings:** trims each `input` string to the limit.
 
 ```js
+import { truncateWrapper } from 'openai-tokens'
 
-import {
-  truncateMessage, // truncate a single message
-  truncateWrapper, // truncate all messages
-} from 'openai-tokens'
-
-// The input (strings, just like prompts!)
-const str = 'Trying to save money on my prompts! 💰'
-
-// truncate with a model and we detect the algorithm and token limit
-const truncatedByModel = truncateMessage(str, 'gpt-3.5-turbo')
-// Optionally you can add a number. Below is an example to limit to 1000
-const truncatedByByNumber = truncateMessage(str, 'gpt-3.5-turbo', 1000)
-
-// enforce truncation around all messages
-const truncatedBody = truncateWrapper({
-  model: 'gpt-4', // auto-detects token limits 🙌
-  // optionally, you can supply your own limit (surpressed in output)
-  opts: {
-    limit: 1000
-  },
+const body = truncateWrapper({
+  model: 'gpt-4o',
   messages: [
-    { role: 'system', content: 'this will never truncate' },
-    { role: 'user', content: str },
-    { role: 'assistant', content: 'Removes in pairs, so this and the prior "user" message will be removed' },
-    { role: 'user', content: 'This will be preserved, because there is no matching "assistant" message.' }
-  ]
+    { role: 'system', content: 'Always kept.' },
+    { role: 'user', content: veryLongMessage },           // removed...
+    { role: 'assistant', content: 'An old reply.' },        // ...together with this one
+    { role: 'user', content: 'The latest question.' }
+  ],
+  opts: {
+    buffer: 1000,     // leave room for the reply: limit = model max - buffer
+    stringify: true   // return a JSON string, ready for fetch
+  }
+})
+
+await fetch('https://api.openai.com/v1/chat/completions', { method: 'POST', headers, body })
+```
+
+```js
+// embeddings
+truncateWrapper({
+  model: 'text-embedding-3-small',
+  input: ['a very long document...', 'another one...']
 })
 ```
 
-### Model registry helpers
-
-You can inspect and extend model support at runtime:
-
-```js
-import { listSupportedModels, registerModel } from 'openai-tokens'
-
-const known = listSupportedModels()
-registerModel('gpt-4.1-custom', { tokens: 128000, price: 0.000002 })
-```
-
-#### Options
-
-You can pass options to the truncate wrapper as seen in the examples above. The following are the current supported options:
-
-* **limit** (Int) - The token limit you want to enforce on the messages/input. This is the aggregated results for messages (GPT/Completions), and the individual results for inputs/embeddings which is how they are calculated by OpenAI. Defaults to the model maximum.
-* **buffer** (Int) - The amount of additional restriction you want to apply to the limit. The math equates to `max = limit - buffer`. Defaults to `0`.
-* **stringify** (Bool) - If you want the output to be a stringified JSON object instead of a parsed JSON object. Defaults to `false`
+Truncate a single string with `truncateMessage(text, model, limit?)`. It cuts at a token boundary.
 
 ### Validate
 
-The validation tools are used if you need to get information about the prompt costs or token amount.
-
 ```js
-import {
-  validateMessage, // validate a single message
-  validateWrapper // validate all messages
-} from 'openai-tokens'
+import { validateWrapper, validateMessage } from 'openai-tokens'
 
-// The input (strings, just like prompts!)
-const str = 'Trying to save money on my prompts! 💰'
+validateMessage('Will this fit?', 'gpt-4') // true
 
-// validate that a message has a limit
-const isValid = validateMessage(str, 'gpt-3.5-turbo')
-if (isValid) {
-  // actually send the prompt 😊
-}
-
-// Validate the entire body
-const promptInfo = validateWrapper({
-  model: '[Title](src/models.js)', // we validate embeddings for you 👍
-  messages: [{ role: 'user', content: str }]
+validateWrapper({
+  model: 'gpt-4o',
+  messages: [{ role: 'user', content: 'Will this fit?' }],
+  opts: { buffer: 500 }
 })
-
-if (promptInfo.valid) {
-  // actually send the prompt 😊
-}
-
-// HINT: the `validateWrapper` also provides a lot of other helpful information
-console.log(promptInfo)
-/* output:
-{
-  tokenLimit: 4096,
-  tokenTotal: 8,
-  valid: true,
-  cost: 0.00024
-}
-*/
-
+// { tokenLimit: 127500, tokenTotal: 4, valid: true, cost: 0.00001 }
 ```
 
-#### Options
+`cost` is the input cost in USD.
 
-You can pass options to the validate wrapper as seen in the examples above. The following are the current supported options:
+### Dynamic model routing
 
-* **limit** (Int) - The token limit you want to enforce on the messages/input. This is the aggregated results for messages (GPT/Completions), and the individual results for inputs/embeddings which is how they are calculated by OpenAI. Defaults to the model maximum.
-* **buffer** (Int) - The amount of additional restriction you want to apply to the limit. The math equates to `max = limit - buffer`. Defaults to `0`.
-
-### Dynamic
-
-A dynamic router has been provided for convenience. This allows you to pass multiple models. The module will choose the first valid model, so you can always maintain the smallest possible (and save some money 💰).
+List models from cheapest to largest. `dynamicWrapper` picks the first one the request fits in:
 
 ```js
 import { dynamicWrapper } from 'openai-tokens'
 
-const chat = async (messages = []) => {
-  const body = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    // wrap your original content with minor adjustments
-    body: dynamicWrapper({
-      // smallest to largest, you decide what sizes you want to support
-      model: ['gpt-3.5-turbo', 'gpt-3.5-turbo-16k', 'gpt-4-32k'],
-      messages: [{
-        role: 'user',
-        content: 'This prmopt is small, so its going to go with the first one'
-      }],
-      // optional arguments we can also pass in
-      opts: {
-        buffer: 1000, // add a buffer to make sure GPT can respond
-        stringify: true // return the results as a string
-      }
-    })
+const body = dynamicWrapper({
+  model: ['gpt-4o-mini', 'gpt-6-luna', 'gpt-6.2-sol'],
+  messages,
+  opts: { buffer: 1000, stringify: true }
+})
 ```
 
-## Additional Information
-
-### Token Limits
-
-This service will support maximum request sizes. So if you want to leave room to respond, make sure you support a buffer.
-
-From ChatGPT directly:
-
-> Remember that very long conversations are more likely to receive incomplete replies. For example, if a conversation is 4090 tokens long, the reply will be cut off after only 6 tokens.
-
-### Accuracy
-
-In working on this module, accuracy was a challenge due to the fact that each model uses its own way to calculate token consuption. Because of that, **we changed this module to exclusively accept model names instead of numbers**. See [this ticket](https://github.com/mrsteele/openai-tokens/issues/7) which opened up this problem.
-
-### Undetected Models
-
-If you provide a model that is not supported, you will get a console message as well as defaulted to `gpt-3.5-turbo`.
-
-### Can you wrap multiple models together?!
-
-YES! A good example of this would be using the `dynamicWrapper` and the `truncateWrapper` together like so:
+If nothing fits, it picks the first model larger than `limit + buffer` when you gave one. Otherwise it warns and uses the last model. You can combine it with `truncateWrapper`:
 
 ```js
-import { dynamicWrapper, truncateWrapper } from 'openai-tokens'
-
-const chat = async (messages = []) => {
-  const body = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    body: truncateWrapper({
-      // first we look for a valid prompt
-      ...dynamicWrapper({
-        model: ['gpt-3.5-turbo', 'gpt-3.5-turbo-16k'],
-        messages: [{
-          role: 'user',
-          content: 'pretend this is huge...'
-        }],
-        // these are suppressed in the output
-        opts: {
-          buffer: 1000
-        }
-      }),
-      // opts are not returned from dynamicWrapper, so add them back
-      opts: {
-        buffer: 1000,
-        stringify: true
-      }
-    })
+const body = truncateWrapper({
+  ...dynamicWrapper({ model: ['gpt-4o-mini', 'gpt-6-luna'], messages, opts: { buffer: 1000 } }),
+  opts: { buffer: 1000, stringify: true } // dynamicWrapper strips opts, so pass them again
+})
 ```
 
-#### Options
+### Options
 
-* **buffer** (Int) - The amount of additional restriction you want to apply to the limit. The math equates to `max = limit - buffer`. Defaults to `0`.
-* **stringify** (Bool) - If you want the output to be a stringified JSON object instead of a parsed JSON object. Defaults to `false`
+Every wrapper accepts `opts`. They are removed before the body is returned.
 
-### Supported Models
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `limit` | number | model max | A stricter token limit. It can tighten the model's window but never widen it. For chat it applies to all messages together; for embeddings it applies to each input. |
+| `buffer` | number | `0` | Tokens to keep free, usually for the reply. The effective limit is `limit - buffer`. |
+| `stringify` | boolean | `false` | Return a JSON string instead of an object. |
 
-I am attempting to keep the model list up-to-date as much as possible, but feel free to submit a PR if there is a model I missed or if OpenAI added more and I fall behind.
+## The client
+
+`createClient` combines routing, truncation and the HTTP call into one small client:
+
+```js
+import { createClient } from 'openai-tokens'
+
+const client = createClient({
+  key: process.env.OPENAI_API_KEY,
+  buffer: 1000
+})
+
+await client.chat('Is this working?')
+
+await client.chat([
+  { role: 'system', content: 'You are a bot' },
+  { role: 'user', content: 'What is your name?' }
+])
+
+await client.chat({
+  model: 'gpt-5.5',          // optional: overrides gptModels for this call
+  temperature: 0.2,          // any other API field passes through
+  messages,
+  opts: { buffer: 500 }      // overrides the client settings for this call
+})
+
+await client.embed(['first document', 'second document'])
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `key` | `null` | Your OpenAI API key. |
+| `gptModels` | `['gpt-6-luna', 'gpt-6.2-sol']` | Chat models to route between, cheapest first. |
+| `embeddingModels` | `['text-embedding-3-small', 'text-embedding-3-large']` | Embedding models to route between. |
+| `limit` | `null` | Prompt token limit (see [Options](#options)). |
+| `buffer` | `null` | Tokens kept free for the reply. |
+| `truncate` | `true` | Trim prompts that do not fit. |
+| `json` | `true` | Return parsed JSON. Set `false` to get the raw `Response`. |
+| `baseURL` | `https://api.openai.com/v1` | Any OpenAI-compatible endpoint, such as a proxy or gateway. |
+| `headers` | `{}` | Extra request headers, such as `OpenAI-Organization`. |
+| `fetch` | `globalThis.fetch` | A custom `fetch` implementation. |
+
+`client.gpt` is the same function as `client.chat`.
+
+## Models
+
+```js
+import { getModelInfo, listSupportedModels, registerModel } from 'openai-tokens'
+
+getModelInfo('gpt-5.5-2026-04-23')
+// {
+//   model: 'gpt-5.5', tokens: 922000, context: 1050000, maxOutput: 128000,
+//   inputPrice: 0.000005, cachedInputPrice: 5e-7, outputPrice: 0.00003, price: 0.000005,
+//   encoding: 'o200k_base', type: 'chat', deprecated: false
+// }
+
+listSupportedModels()                                     // every model
+listSupportedModels({ type: 'embedding' })                // embeddings only
+listSupportedModels({ includeDeprecated: false })         // current models only
+
+registerModel('my-finetune', {
+  tokens: 128000,             // max input tokens (required)
+  inputPrice: 0.0000003,      // USD per token (required; `price` also works)
+  outputPrice: 0.0000012,
+  cachedInputPrice: 0.00000015,
+  encoding: 'o200k_base'      // default
+})
+```
+
+Model names are matched flexibly:
+
+- **Dated snapshots** resolve to their base model: `gpt-4.1-mini-2025-04-14` → `gpt-4.1-mini`. The longest match wins.
+- **Fine-tuned ids** resolve to their base model: `ft:gpt-4o-mini-2024-07-18:org::id` → `gpt-4o-mini`.
+- **Provider prefixes and case** are ignored: `openai/GPT-5` → `gpt-5`.
+- **Aliases** work: `gpt-6` → `gpt-6-sol`, `gpt-35-turbo` → `gpt-3.5-turbo`, `o3pro` → `o3-pro`.
+
+Unknown models log a warning and fall back to `gpt-3.5-turbo` limits in the wrappers. `getModelInfo` and `resolveModel` return `null` instead. Register a model to silence the warning.
+
+The model helpers are also available on their own at `openai-tokens/models`.
+
+## API reference
+
+| Function | Returns |
+|---|---|
+| `countTokens(text, model?)` | Tokens in a string or content-part array. |
+| `countMessageTokens(messages, model?, { tools? })` | Prompt tokens for chat messages, including overhead. |
+| `countToolTokens(tools, model?)` | Tokens added by function/tool definitions. |
+| `countImageTokens({ width, height, detail }, model?)` | Estimated tokens for one image. |
+| `estimateCost(model, usage)` | `{ input, cachedInput, output, total, ...tokens }` in USD. |
+| `validateWrapper(body)` | `{ tokenLimit, tokenTotal, valid, cost }`. |
+| `validateMessage(text, model?)` | `true` if the text fits the model. |
+| `truncateWrapper(body)` | The body, trimmed to fit. |
+| `truncateMessage(text, model?, limit?)` | The text, trimmed to `limit` tokens. |
+| `dynamicWrapper(body)` | The body with the first model that fits. |
+| `createClient(config)` | `{ chat, gpt, embed }`. |
+| `getModelInfo(model)` | Full model info including the resolved name, or `null`. |
+| `resolveModel(model)` | Model info, or `null`. |
+| `listSupportedModels({ type?, includeDeprecated? })` | Model names. |
+| `registerModel(name, info)` / `registerModels(map)` | Adds or overrides models. |
+| `encode(text, model?)` / `decode(tokens, model?)` | Raw token ids. |
+| `getEncodingName(model?)` | The tiktoken encoding for a model. |
+
+## Supported models
+
+Limits and standard-tier prices from OpenAI's [models](https://developers.openai.com/api/docs/models) and [pricing](https://developers.openai.com/api/docs/pricing) pages, as of December 2026. ⚠️ marks models OpenAI lists as deprecated or shut down; they are kept so existing code keeps working.
+
+<details>
+<summary>Show all models</summary>
+
+| Model | Max input | Max output | Input $/1M | Cached $/1M | Output $/1M | Encoding |
+|---|--:|--:|--:|--:|--:|---|
+| `gpt-6.2-astra` | 922,000 | 128,000 | $8 | $0.4 | $40 | `o200k_base` |
+| `gpt-6.2-sol` | 922,000 | 128,000 | $2 | $0.1 | $10 | `o200k_base` |
+| `gpt-6.1-terra` | 922,000 | 128,000 | $1 | $0.05 | $5 | `o200k_base` |
+| `gpt-6.1-sol` | 922,000 | 128,000 | $2 | $0.1 | $10 | `o200k_base` |
+| `gpt-6-astra` | 922,000 | 128,000 | $10 | $1 | $50 | `o200k_base` |
+| `gpt-6-sol` | 922,000 | 128,000 | $2 | $0.2 | $10 | `o200k_base` |
+| `gpt-6-luna` | 922,000 | 128,000 | $0.1 | $0.01 | $0.5 | `o200k_base` |
+| `gpt-5.6-sol` | 922,000 | 128,000 | $5 | $0.5 | $30 | `o200k_base` |
+| `gpt-5.6-terra` | 922,000 | 128,000 | $2 | $0.2 | $12 | `o200k_base` |
+| `gpt-5.6-luna` | 922,000 | 128,000 | $0.2 | $0.02 | $1.2 | `o200k_base` |
+| `gpt-5.5` | 922,000 | 128,000 | $5 | $0.5 | $30 | `o200k_base` |
+| `gpt-5.5-pro` | 922,000 | 128,000 | $30 | — | $180 | `o200k_base` |
+| `gpt-5.4` | 922,000 | 128,000 | $2.5 | $0.25 | $15 | `o200k_base` |
+| `gpt-5.4-pro` | 922,000 | 128,000 | $30 | — | $180 | `o200k_base` |
+| `gpt-5.4-mini` | 272,000 | 128,000 | $0.75 | $0.075 | $4.5 | `o200k_base` |
+| `gpt-5.4-nano` ⚠️ | 272,000 | 128,000 | $0.2 | $0.02 | $1.25 | `o200k_base` |
+| `gpt-5.3-codex` ⚠️ | 272,000 | 128,000 | $1.75 | $0.175 | $14 | `o200k_base` |
+| `gpt-5.2` | 272,000 | 128,000 | $1.75 | $0.175 | $14 | `o200k_base` |
+| `gpt-5.2-pro` ⚠️ | 272,000 | 128,000 | $21 | — | $168 | `o200k_base` |
+| `gpt-5.1` ⚠️ | 272,000 | 128,000 | $1.25 | $0.125 | $10 | `o200k_base` |
+| `gpt-5` ⚠️ | 272,000 | 128,000 | $1.25 | $0.125 | $10 | `o200k_base` |
+| `gpt-5-chat-latest` ⚠️ | 128,000 | 16,384 | $1.25 | $0.125 | $10 | `o200k_base` |
+| `gpt-5-mini` ⚠️ | 272,000 | 128,000 | $0.25 | $0.025 | $2 | `o200k_base` |
+| `gpt-5-nano` ⚠️ | 272,000 | 128,000 | $0.05 | $0.005 | $0.4 | `o200k_base` |
+| `gpt-5-pro` ⚠️ | 272,000 | 272,000 | $15 | — | $120 | `o200k_base` |
+| `gpt-4.1` ⚠️ | 1,047,576 | 32,768 | $2 | $0.5 | $8 | `o200k_base` |
+| `gpt-4.1-mini` ⚠️ | 1,047,576 | 32,768 | $0.4 | $0.1 | $1.6 | `o200k_base` |
+| `gpt-4.1-nano` ⚠️ | 1,047,576 | 32,768 | $0.1 | $0.025 | $0.4 | `o200k_base` |
+| `gpt-4o` ⚠️ | 128,000 | 16,384 | $2.5 | $1.25 | $10 | `o200k_base` |
+| `gpt-4o-mini` ⚠️ | 128,000 | 16,384 | $0.15 | $0.075 | $0.6 | `o200k_base` |
+| `chatgpt-4o-latest` ⚠️ | 128,000 | 16,384 | $5 | — | $15 | `o200k_base` |
+| `o1` ⚠️ | 200,000 | 100,000 | $15 | $7.5 | $60 | `o200k_base` |
+| `o1-pro` ⚠️ | 200,000 | 100,000 | $150 | — | $600 | `o200k_base` |
+| `o3` ⚠️ | 200,000 | 100,000 | $2 | $0.5 | $8 | `o200k_base` |
+| `o3-pro` ⚠️ | 200,000 | 100,000 | $20 | — | $80 | `o200k_base` |
+| `o3-mini` ⚠️ | 200,000 | 100,000 | $1.1 | $0.55 | $4.4 | `o200k_base` |
+| `o4-mini` ⚠️ | 200,000 | 100,000 | $1.1 | $0.275 | $4.4 | `o200k_base` |
+| `gpt-oss-120b` | 131,072 | 131,072 | $0 | — | $0 | `o200k_base` |
+| `gpt-oss-20b` | 131,072 | 131,072 | $0 | — | $0 | `o200k_base` |
+| `text-embedding-3-small` | 8,191 | — | $0.02 | — | — | `cl100k_base` |
+| `text-embedding-3-large` | 8,191 | — | $0.13 | — | — | `cl100k_base` |
+| `text-embedding-ada-002` | 8,191 | — | $0.1 | — | — | `cl100k_base` |
+| `gpt-4-turbo` ⚠️ | 128,000 | 4,096 | $10 | — | $30 | `cl100k_base` |
+| `gpt-4` ⚠️ | 8,192 | — | $30 | — | $60 | `cl100k_base` |
+| `gpt-4-32k` ⚠️ | 32,768 | — | $60 | — | $120 | `cl100k_base` |
+| `gpt-3.5-turbo` ⚠️ | 4,096 | — | $1.5 | — | $2 | `cl100k_base` |
+| `gpt-3.5-turbo-16k` ⚠️ | 16,384 | — | $3 | — | $4 | `cl100k_base` |
+| `gpt-3.5-turbo-instruct` ⚠️ | 4,096 | — | $1.5 | — | $2 | `cl100k_base` |
+| `text-davinci-003` ⚠️ | 4,097 | — | $20 | — | $20 | `p50k_base` |
+| `text-davinci-002` ⚠️ | 4,097 | — | $20 | — | $20 | `p50k_base` |
+| `code-davinci-002` ⚠️ | 8,001 | — | $0 | — | $0 | `p50k_base` |
+
+</details>
+
+Missing a model, or has a price changed? Open a PR that edits [`src/model-data.js`](src/model-data.js), or call `registerModel` in your app in the meantime.
+
+## Upgrading from 2.x
+
+- **Client defaults** are now `gpt-6-luna` → `gpt-6.2-sol` for chat (previously GPT-3.5/4.1). Pass `gptModels` to keep the old behaviour.
+- **Model limits** were corrected for several models. For example, `gpt-5` accepts 272,000 input tokens and `gpt-4.1` 1,047,576.
+- **A custom `limit` no longer widens a model's window.** A `limit` above the model's maximum is capped.
+- **No more `isomorphic-fetch`.** The client uses Node's built-in `fetch`. Pass `fetch` to `createClient` if you need another implementation.
+- **`price` is unchanged.** It is still the input price per token; `inputPrice`, `cachedInputPrice` and `outputPrice` were added next to it.
+
+## Contributing and releases
+
+```sh
+npm ci
+npm run check   # lint + type check + tests (100% line coverage enforced)
+```
+
+Releases are fully automated. Every push to `main` runs CI. If the build passes, [semantic-release](https://github.com/semantic-release/semantic-release) reads the [Conventional Commit](https://www.conventionalcommits.org/) messages and:
+
+- picks the next version (`fix:` → patch, `feat:` → minor, `BREAKING CHANGE:` → major)
+- publishes to npm with provenance
+- creates the GitHub release
+
+Commits such as `chore:`, `docs:` and `test:` do not trigger a release.
+
+Publishing uses [npm trusted publishing](https://docs.npmjs.com/trusted-publishers) (OIDC), so no long-lived npm token is stored. One-time setup on npmjs.com: open the package's **Settings → Trusted publishing**, then add GitHub Actions with repository `mrsteele/openai-tokens` and workflow `ci.yml`. If trusted publishing isn't set up, the workflow falls back to an `NPM_TOKEN` repository secret.
 
 ## License
 

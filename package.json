@@ -1,7 +1,7 @@
 {
   "name": "openai-tokens",
-  "version": "0.2.0",
-  "description": "A service for calculating, managing, truncating openai prompt tokens",
+  "version": "0.0.0-development",
+  "description": "Count, validate, truncate and price OpenAI prompt tokens. Up-to-date model catalog, chat/tool/image token counters, and cost estimates.",
   "type": "commonjs",
   "main": "./src/index.js",
   "types": "./src/index.d.ts",
@@ -18,33 +18,57 @@
     },
     "./package.json": "./package.json"
   },
+  "files": [
+    "src/**/*.js",
+    "src/**/*.d.ts",
+    "!src/**/*.test.js"
+  ],
+  "sideEffects": false,
   "scripts": {
     "test": "jest",
+    "test:ci": "jest --runInBand",
+    "test:types": "tsc -p test-d",
     "lint": "standard",
-    "dev": "npm t -- --watch",
-    "test:ci": "jest --runInBand"
+    "dev": "jest --watch",
+    "check": "npm run lint && npm run test:types && npm test"
   },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/mrsteele/openai-tokens.git"
   },
-  "files": [
-    "/src/*",
-    "!/src/*test.js"
-  ],
+  "homepage": "https://github.com/mrsteele/openai-tokens#readme",
+  "bugs": {
+    "url": "https://github.com/mrsteele/openai-tokens/issues"
+  },
   "keywords": [
     "openai",
     "gpt",
-    "chatGPT",
+    "gpt-5",
+    "gpt-6",
+    "chatgpt",
     "token",
     "tokens",
+    "tokenizer",
     "tiktoken",
+    "token-counter",
+    "count-tokens",
+    "cost",
+    "pricing",
     "validate",
     "truncate",
+    "context-window",
     "models",
-    "embeddings",
-    "ada"
+    "embeddings"
   ],
+  "author": "Matt Steele <hi@mrsteele.dev>",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "standard": {
     "env": [
       "jest"
@@ -57,20 +81,17 @@
     "plugins": [
       "@semantic-release/commit-analyzer",
       "@semantic-release/release-notes-generator",
+      "@semantic-release/npm",
       "@semantic-release/github"
     ]
   },
-  "author": "Matt Steele <hi@mrsteele.dev>",
-  "license": "MIT",
-  "engines": {
-    "node": ">=20"
-  },
   "dependencies": {
-    "isomorphic-fetch": "^3.0.0",
     "js-tiktoken": "^1.0.14"
   },
   "devDependencies": {
     "jest": "^30.0.0",
-    "standard": "^17.1.0"
+    "semantic-release": "^26.0.1",
+    "standard": "^17.1.0",
+    "typescript": "^7.0.2"
   }
 }

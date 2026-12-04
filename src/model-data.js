@@ -1,84 +1,156 @@
-const _8k = 8192
-const _16k = 16384
-const _32k = 32768
-const _128k = 128000
-const _200k = 200000
+// Model catalog for openai-tokens.
+//
+// Prices and limits come from the OpenAI API docs:
+//   https://developers.openai.com/api/docs/pricing
+//   https://developers.openai.com/api/docs/models/<model>
+// Retrieved December 4, 2026. Prices are the standard tier, short-context
+// (<= 272K input) rates.
+//
+// Every entry has these fields:
+//   tokens           - the most input (prompt) tokens the model accepts. Used for validation and truncation.
+//   context          - the total context window (input + output).
+//   maxOutput        - the most output tokens the model can produce (null when not applicable).
+//   price            - input price in USD per token (kept for backwards compatibility, same as inputPrice).
+//   inputPrice       - input price in USD per token.
+//   cachedInputPrice - cached input price in USD per token (null when the model has no cache discount).
+//   outputPrice      - output price in USD per token (null for embeddings).
+//   encoding         - the tiktoken encoding the model uses.
+//   type             - 'chat', 'embedding' or 'completion'.
+//   deprecated       - true when OpenAI lists the model as deprecated or shut down.
 
-// Prices are input token prices in USD per token.
-// Source: https://openai.com/api/pricing (queried March 7, 2026)
-const modelCatalog = {
-  // GPT-5 family
-  'gpt-5': { tokens: _200k, price: 0.00000125 },
-  'gpt-5-chat-latest': { tokens: _200k, price: 0.00000125 },
-  'gpt-5-mini': { tokens: _200k, price: 0.00000025 },
-  'gpt-5-nano': { tokens: _200k, price: 0.00000005 },
+const M = 1000000
+// toPrecision trims float noise (0.1 / 1e6 would otherwise be 1.0000000000000001e-7)
+const perToken = (usdPerMillion) => usdPerMillion == null ? null : Number((usdPerMillion / M).toPrecision(12))
 
-  // GPT-4.1 family
-  'gpt-4.1': { tokens: _128k, price: 0.000002 },
-  'gpt-4.1-mini': { tokens: _128k, price: 0.0000004 },
-  'gpt-4.1-nano': { tokens: _128k, price: 0.0000001 },
-
-  // GPT-4o family
-  'gpt-4o': { tokens: _128k, price: 0.0000025 },
-  'gpt-4o-mini': { tokens: _128k, price: 0.00000015 },
-  'chatgpt-4o-latest': { tokens: _128k, price: 0.000005 },
-
-  // reasoning models
-  o1: { tokens: _200k, price: 0.000015 },
-  'o1-pro': { tokens: _200k, price: 0.00015 },
-  o3: { tokens: _200k, price: 0.000002 },
-  'o3-pro': { tokens: _200k, price: 0.00002 },
-  'o4-mini': { tokens: _200k, price: 0.0000011 },
-
-  // embeddings
-  'text-embedding-3-small': { tokens: _8k - 1, price: 0.00000002 },
-  'text-embedding-3-large': { tokens: _8k - 1, price: 0.00000013 },
-  'text-embedding-ada-002': { tokens: _8k - 1, price: 0.0000001 },
-
-  // legacy and pinned models
-  'gpt-4-turbo': { tokens: _128k, price: 0.00001 },
-  'gpt-4': { tokens: _8k, price: 0.00003 },
-  'gpt-4-32k': { tokens: _32k, price: 0.00006 },
-  'gpt-3.5-turbo': { tokens: 4096, price: 0.0000015 },
-  'gpt-3.5-turbo-16k': { tokens: _16k, price: 0.000003 },
-  'gpt-3.5-turbo-instruct': { tokens: 4096, price: 0.0000015 },
-  'text-davinci-003': { tokens: 4097, price: 0.00002 },
-  'text-davinci-002': { tokens: 4097, price: 0.00002 },
-  'code-davinci-002': { tokens: 8001, price: 0 }
+const define = ({
+  context,
+  maxInput,
+  maxOutput = null,
+  input,
+  cached = null,
+  output = null,
+  encoding = 'o200k_base',
+  type = 'chat',
+  deprecated = false,
+  vision
+}) => {
+  const entry = {
+    tokens: maxInput ?? context,
+    context,
+    maxOutput,
+    price: perToken(input),
+    inputPrice: perToken(input),
+    cachedInputPrice: perToken(cached),
+    outputPrice: perToken(output),
+    encoding,
+    type,
+    deprecated
+  }
+  if (vision) {
+    entry.vision = vision
+  }
+  return entry
 }
 
-const patternCatalog = [
-  [/^gpt-4\.1-mini(?:-|$)/, modelCatalog['gpt-4.1-mini']],
-  [/^gpt-4\.1-nano(?:-|$)/, modelCatalog['gpt-4.1-nano']],
-  [/^gpt-4\.1(?:-|$)/, modelCatalog['gpt-4.1']],
-  [/^gpt-5-mini(?:-|$)/, modelCatalog['gpt-5-mini']],
-  [/^gpt-5-nano(?:-|$)/, modelCatalog['gpt-5-nano']],
-  [/^gpt-5(?:-|$)/, modelCatalog['gpt-5']],
-  [/^gpt-4o-mini(?:-|$)/, modelCatalog['gpt-4o-mini']],
-  [/^gpt-4o(?:-|$)/, modelCatalog['gpt-4o']],
-  [/^chatgpt-4o-latest(?:-|$)/, modelCatalog['chatgpt-4o-latest']],
-  [/^o1-pro(?:-|$)/, modelCatalog['o1-pro']],
-  [/^o1(?:-|$)/, modelCatalog.o1],
-  [/^o3-pro(?:-|$)/, modelCatalog['o3-pro']],
-  [/^o3(?:-|$)/, modelCatalog.o3],
-  [/^o4-mini(?:-|$)/, modelCatalog['o4-mini']],
-  [/^text-embedding-3-small(?:-|$)/, modelCatalog['text-embedding-3-small']],
-  [/^text-embedding-3-large(?:-|$)/, modelCatalog['text-embedding-3-large']],
-  [/^text-embedding-ada-002(?:-|$)/, modelCatalog['text-embedding-ada-002']],
-  [/^gpt-4-turbo(?:-|$)/, modelCatalog['gpt-4-turbo']],
-  [/^gpt-4-32k(?:-|$)/, modelCatalog['gpt-4-32k']],
-  [/^gpt-4(?:-|$)/, modelCatalog['gpt-4']],
-  [/^gpt-3\.5-turbo-16k(?:-|$)/, modelCatalog['gpt-3.5-turbo-16k']],
-  [/^gpt-3\.5-turbo(?:-|$)/, modelCatalog['gpt-3.5-turbo']]
-]
+// GPT-5.4 and newer flagship models: 1,050,000 context, 128,000 output, 922,000 input.
+const frontier = (input, cached, output, extra = {}) => define({ context: 1050000, maxInput: 922000, maxOutput: 128000, input, cached, output, ...extra })
+// GPT-5 through GPT-5.3 class models: 400,000 context, 128,000 output, 272,000 input.
+const gpt5 = (input, cached, output, extra = {}) => define({ context: 400000, maxInput: 272000, maxOutput: 128000, input, cached, output, ...extra })
+// GPT-4.1 family: 1,047,576 context, 32,768 output.
+const gpt41 = (input, cached, output, extra = {}) => define({ context: 1047576, maxInput: 1047576, maxOutput: 32768, input, cached, output, ...extra })
+// o-series reasoning models: 200,000 context, 100,000 output.
+const reasoning = (input, cached, output, extra = {}) => define({ context: 200000, maxInput: 200000, maxOutput: 100000, input, cached, output, ...extra })
+// Legacy cl100k models where the whole window is shared between input and output.
+const legacy = (context, input, output, extra = {}) => define({ context, maxInput: context, input, output, encoding: 'cl100k_base', deprecated: true, ...extra })
+const embedding = (input, extra = {}) => define({ context: 8191, maxInput: 8191, input, encoding: 'cl100k_base', type: 'embedding', ...extra })
 
+const modelCatalog = {
+  // GPT-6 family
+  'gpt-6.2-astra': frontier(8, 0.4, 40),
+  'gpt-6.2-sol': frontier(2, 0.1, 10),
+  'gpt-6.1-terra': frontier(1, 0.05, 5),
+  'gpt-6.1-sol': frontier(2, 0.1, 10),
+  'gpt-6-astra': frontier(10, 1, 50),
+  'gpt-6-sol': frontier(2, 0.2, 10),
+  'gpt-6-luna': frontier(0.1, 0.01, 0.5),
+
+  // GPT-5.6 family
+  'gpt-5.6-sol': frontier(5, 0.5, 30),
+  'gpt-5.6-terra': frontier(2, 0.2, 12),
+  'gpt-5.6-luna': frontier(0.2, 0.02, 1.2),
+
+  // GPT-5.5 / GPT-5.4
+  'gpt-5.5': frontier(5, 0.5, 30),
+  'gpt-5.5-pro': frontier(30, null, 180),
+  'gpt-5.4': frontier(2.5, 0.25, 15),
+  'gpt-5.4-pro': frontier(30, null, 180),
+  'gpt-5.4-mini': gpt5(0.75, 0.075, 4.5),
+  'gpt-5.4-nano': gpt5(0.2, 0.02, 1.25, { deprecated: true }),
+
+  // GPT-5 through GPT-5.3
+  'gpt-5.3-codex': gpt5(1.75, 0.175, 14, { deprecated: true }),
+  'gpt-5.2': gpt5(1.75, 0.175, 14),
+  'gpt-5.2-pro': gpt5(21, null, 168, { deprecated: true }),
+  'gpt-5.1': gpt5(1.25, 0.125, 10, { deprecated: true }),
+  'gpt-5': gpt5(1.25, 0.125, 10, { deprecated: true }),
+  'gpt-5-chat-latest': define({ context: 128000, maxInput: 128000, maxOutput: 16384, input: 1.25, cached: 0.125, output: 10, deprecated: true }),
+  'gpt-5-mini': gpt5(0.25, 0.025, 2, { deprecated: true }),
+  'gpt-5-nano': gpt5(0.05, 0.005, 0.4, { deprecated: true }),
+  'gpt-5-pro': define({ context: 400000, maxInput: 272000, maxOutput: 272000, input: 15, output: 120, deprecated: true }),
+
+  // GPT-4.1 family
+  'gpt-4.1': gpt41(2, 0.5, 8, { deprecated: true }),
+  'gpt-4.1-mini': gpt41(0.4, 0.1, 1.6, { deprecated: true }),
+  'gpt-4.1-nano': gpt41(0.1, 0.025, 0.4, { deprecated: true }),
+
+  // GPT-4o family
+  'gpt-4o': define({ context: 128000, maxInput: 128000, maxOutput: 16384, input: 2.5, cached: 1.25, output: 10, deprecated: true }),
+  'gpt-4o-mini': define({ context: 128000, maxInput: 128000, maxOutput: 16384, input: 0.15, cached: 0.075, output: 0.6, deprecated: true, vision: { base: 2833, tile: 5667 } }),
+  'chatgpt-4o-latest': define({ context: 128000, maxInput: 128000, maxOutput: 16384, input: 5, output: 15, deprecated: true }),
+
+  // o-series reasoning models
+  o1: reasoning(15, 7.5, 60, { deprecated: true }),
+  'o1-pro': reasoning(150, null, 600, { deprecated: true }),
+  o3: reasoning(2, 0.5, 8, { deprecated: true }),
+  'o3-pro': reasoning(20, null, 80, { deprecated: true }),
+  'o3-mini': reasoning(1.1, 0.55, 4.4, { deprecated: true }),
+  'o4-mini': reasoning(1.1, 0.275, 4.4, { deprecated: true }),
+
+  // open-weight models (self-hosted, so no API price)
+  'gpt-oss-120b': define({ context: 131072, maxInput: 131072, maxOutput: 131072, input: 0, output: 0 }),
+  'gpt-oss-20b': define({ context: 131072, maxInput: 131072, maxOutput: 131072, input: 0, output: 0 }),
+
+  // embeddings
+  'text-embedding-3-small': embedding(0.02),
+  'text-embedding-3-large': embedding(0.13),
+  'text-embedding-ada-002': embedding(0.1),
+
+  // legacy models
+  'gpt-4-turbo': legacy(128000, 10, 30, { maxOutput: 4096 }),
+  'gpt-4': legacy(8192, 30, 60),
+  'gpt-4-32k': legacy(32768, 60, 120),
+  'gpt-3.5-turbo': legacy(4096, 1.5, 2),
+  'gpt-3.5-turbo-16k': legacy(16384, 3, 4),
+  'gpt-3.5-turbo-instruct': legacy(4096, 1.5, 2, { type: 'completion' }),
+  'text-davinci-003': legacy(4097, 20, 20, { encoding: 'p50k_base', type: 'completion' }),
+  'text-davinci-002': legacy(4097, 20, 20, { encoding: 'p50k_base', type: 'completion' }),
+  'code-davinci-002': legacy(8001, 0, 0, { encoding: 'p50k_base', type: 'completion' })
+}
+
+// Short names people commonly type.
 const aliasCatalog = {
   o1pro: 'o1-pro',
-  o3pro: 'o3-pro'
+  o3pro: 'o3-pro',
+  'gpt-6': 'gpt-6-sol',
+  'gpt-6.1': 'gpt-6.1-sol',
+  'gpt-6.2': 'gpt-6.2-sol',
+  'gpt-5.6': 'gpt-5.6-sol',
+  'gpt-3.5': 'gpt-3.5-turbo',
+  'gpt-35-turbo': 'gpt-3.5-turbo',
+  'gpt-35-turbo-16k': 'gpt-3.5-turbo-16k'
 }
 
 module.exports = {
   modelCatalog,
-  patternCatalog,
   aliasCatalog
 }
