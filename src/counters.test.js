@@ -124,6 +124,12 @@ describe('countMessageTokens', () => {
     expect(countMessageTokens([], 'gpt-4o', { tools: cookbookTools })).toBe(countToolTokens(cookbookTools, 'gpt-4o'))
   })
 
+  test('counts tool result ids', () => {
+    const without = countMessageTokens([{ role: 'tool', content: 'ok' }], 'gpt-4o')
+    const withId = countMessageTokens([{ role: 'tool', tool_call_id: 'call_abc', content: 'ok' }], 'gpt-4o')
+    expect(withId - without).toBe(countTokens('call_abc', 'gpt-4o'))
+  })
+
   test('counts non-string content as text', () => {
     expect(countMessageTokens([{ role: 'user', content: 42 }], 'gpt-4o'))
       .toBe(countMessageTokens([{ role: 'user', content: '42' }], 'gpt-4o'))
@@ -188,18 +194,19 @@ describe('countImageTokens', () => {
 
 describe('estimateCost', () => {
   test('prices input and output tokens', () => {
-    const cost = estimateCost('gpt-6.2-sol', { inputTokens: 1000000, outputTokens: 1000000 })
-    expect(cost.input).toBeCloseTo(2)
+    const cost = estimateCost('gpt-6.2-sol', { inputTokens: 100000, outputTokens: 1000000 })
+    expect(cost.input).toBeCloseTo(0.2)
     expect(cost.output).toBeCloseTo(10)
-    expect(cost.total).toBeCloseTo(12)
+    expect(cost.total).toBeCloseTo(10.2)
+    expect(cost).toMatchObject({ tier: 'standard', longContext: false })
     expect(cost.model).toBe('gpt-6.2-sol')
   })
 
   test('discounts cached tokens', () => {
-    const cost = estimateCost('gpt-6.2-sol', { inputTokens: 1000000, cachedInputTokens: 500000, outputTokens: 0 })
-    expect(cost.input).toBeCloseTo(1)
-    expect(cost.cachedInput).toBeCloseTo(0.05)
-    expect(cost.total).toBeCloseTo(1.05)
+    const cost = estimateCost('gpt-6.2-sol', { inputTokens: 200000, cachedInputTokens: 100000, outputTokens: 0 })
+    expect(cost.input).toBeCloseTo(0.2)
+    expect(cost.cachedInput).toBeCloseTo(0.01)
+    expect(cost.total).toBeCloseTo(0.21)
   })
 
   test('never counts more cached tokens than input tokens', () => {
@@ -239,8 +246,52 @@ describe('estimateCost', () => {
   })
 
   test('returns clean numbers', () => {
-    expect(estimateCost('gpt-6-luna', { inputTokens: 1000000 }).total).toBe(0.1)
-    expect(estimateCost('gpt-6.2-sol', { inputTokens: 1000000, cachedInputTokens: 500000 }).cachedInput).toBe(0.05)
+    expect(estimateCost('gpt-6-luna', { inputTokens: 100000 }).total).toBe(0.01)
+    expect(estimateCost('gpt-6.2-sol', { inputTokens: 200000, cachedInputTokens: 100000 }).cachedInput).toBe(0.01)
+  })
+
+  test('applies long-context rates to the whole request above the threshold', () => {
+    // gpt-5.5: $5 / $0.50 / $30 per 1M; over 272K input it is 2x input and cached, 1.5x output
+    const under = estimateCost('gpt-5.5', { inputTokens: 272000, outputTokens: 1000 })
+    expect(under.longContext).toBe(false)
+    expect(under.input).toBeCloseTo(272000 * 5e-6)
+
+    const over = estimateCost('gpt-5.5', { inputTokens: 300000, cachedInputTokens: 100000, outputTokens: 1000 })
+    expect(over.longContext).toBe(true)
+    expect(over.input).toBeCloseTo(200000 * 10e-6)
+    expect(over.cachedInput).toBeCloseTo(100000 * 1e-6)
+    expect(over.output).toBeCloseTo(1000 * 45e-6)
+  })
+
+  test('models without long-context pricing never apply it', () => {
+    expect(estimateCost('gpt-4.1', { inputTokens: 900000 })).toMatchObject({ longContext: false, input: 1.8 })
+  })
+
+  test.each(['batch', 'flex'])('%s tier is half the standard price', (tier) => {
+    const usage = { inputTokens: 100000, cachedInputTokens: 50000, outputTokens: 10000 }
+    const standard = estimateCost('gpt-6.2-sol', usage)
+    const discounted = estimateCost('gpt-6.2-sol', usage, { tier })
+    expect(discounted.tier).toBe(tier)
+    expect(discounted.input).toBeCloseTo(standard.input / 2)
+    expect(discounted.cachedInput).toBeCloseTo(standard.cachedInput / 2)
+    expect(discounted.output).toBeCloseTo(standard.output / 2)
+  })
+
+  test('batch tier stacks with long-context rates', () => {
+    const cost = estimateCost('gpt-5.5', { inputTokens: 300000, outputTokens: 1000 }, { tier: 'batch' })
+    expect(cost.input).toBeCloseTo(300000 * 5e-6)
+    expect(cost.output).toBeCloseTo(1000 * 22.5e-6)
+  })
+
+  test('older models get no cache discount on batch', () => {
+    const cost = estimateCost('gpt-4o', { inputTokens: 1000, cachedInputTokens: 1000 }, { tier: 'batch' })
+    expect(cost.cachedInput).toBeCloseTo(1000 * 1.25e-6) // half of $2.50 input, not half of $1.25 cached
+    expect(estimateCost('gpt-5.5', { inputTokens: 1000, cachedInputTokens: 1000 }, { tier: 'batch' }).cachedInput)
+      .toBeCloseTo(1000 * 0.25e-6)
+  })
+
+  test('rejects unknown tiers', () => {
+    expect(() => estimateCost('gpt-4o', {}, { tier: 'fast' })).toThrow(/unknown pricing tier/)
   })
 
   test('defaults to zero usage', () => {

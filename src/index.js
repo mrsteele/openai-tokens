@@ -3,6 +3,8 @@ const { truncateMessage, truncateWrapper } = require('./truncate')
 const { dynamicWrapper } = require('./dynamic')
 const createClient = require('./client')
 const { countTokens, countMessageTokens, countImageTokens, countToolTokens, estimateCost } = require('./counters')
+const { chunkText } = require('./chunk')
+const { getRequestKind, countRequestTokens } = require('./request')
 const { encode, decode, getEncodingName } = require('./encoder')
 const {
   listSupportedModels,
@@ -27,7 +29,10 @@ module.exports = {
   countMessageTokens,
   countImageTokens,
   countToolTokens,
+  countRequestTokens,
   estimateCost,
+  chunkText,
+  getRequestKind,
 
   // tokenizer
   encode,

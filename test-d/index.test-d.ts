@@ -11,6 +11,10 @@ import {
   registerModel,
   truncateWrapper,
   validateWrapper,
+  chunkText,
+  countRequestTokens,
+  getRequestKind,
+  type RequestKind,
   type CostEstimate,
   type Message
 } from 'openai-tokens'
@@ -36,7 +40,26 @@ const valid: boolean = validateWrapper({ model: 'gpt-4o', messages }).valid
 truncateWrapper({ model: 'text-embedding-3-small', input: ['x'], opts: { limit: 10 } })
 const limit: number = getModel('gpt-4o').tokens
 
+const responses = {
+  model: 'gpt-6.2-sol',
+  instructions: 'Be brief.',
+  max_output_tokens: 1000,
+  input: [
+    { role: 'user', content: 'hi' },
+    { type: 'function_call', call_id: 'c1', name: 'f', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'c1', output: 'done' },
+    { type: 'reasoning', id: 'rs_1' }
+  ]
+}
+const kind: RequestKind = getRequestKind(responses)
+const fits: boolean = validateWrapper({ ...responses, opts: { exact: true } }).valid
+const requestTokens: number = countRequestTokens({ model: 'text-embedding-3-small', input: [[1, 2], 'x'] })
+const trimmed = truncateWrapper(responses)
+const chunks: string[] = chunkText('long text', { maxTokens: 256, overlap: 32 })
+const batch = estimateCost('gpt-5.5', { inputTokens: 300000 }, { tier: 'batch' })
+const long: boolean = batch.longContext
+
 const client = createClient({ key: 'sk-test', baseURL: 'https://example.com/v1', gptModels: ['gpt-6-luna'] })
 client.chat<{ id: string }>('hi').then((res) => res.id)
 
-export { a, b, c, d, total, tokens, names, valid, limit }
+export { a, b, c, d, total, tokens, names, valid, limit, kind, fits, requestTokens, trimmed, chunks, long }

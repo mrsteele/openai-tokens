@@ -17,6 +17,10 @@ export interface ModelInfo {
   type: ModelType
   deprecated: boolean
   vision?: { base: number, tile: number }
+  /** Surcharge when input exceeds `threshold`: the whole request costs `input`x (input and cached) and `output`x (output). */
+  longContext?: { threshold: number, input: number, output: number }
+  /** false when the batch/flex tiers give no cache discount. */
+  batchCachedInput?: false
 }
 
 export interface ResolvedModelInfo extends ModelInfo {
@@ -36,6 +40,9 @@ export interface RegisterModelInfo {
   type?: ModelType
   deprecated?: boolean
 }
+
+export type RequestKind = 'chat' | 'responses' | 'embedding'
+export type PricingTier = 'standard' | 'batch' | 'flex'
 
 export interface TextPart { type: 'text' | 'input_text' | string, text: string }
 export interface ImagePart {
@@ -81,6 +88,11 @@ export interface TokenOpts {
   limit?: number
   buffer?: number
   stringify?: boolean
+  /**
+   * Count Chat Completions bodies as billed: message overhead, tool definitions, and keep
+   * `max_tokens`/`max_completion_tokens` free when no buffer is set. Always on for Responses API bodies.
+   */
+  exact?: boolean
 }
 
 export interface CompletionBody {
@@ -92,12 +104,33 @@ export interface CompletionBody {
 
 export interface EmbeddingBody {
   model: string | string[]
-  input: string | string[]
+  input: string | string[] | number[] | Array<string | number[]>
   opts?: TokenOpts
   [key: string]: unknown
 }
 
+/** A Responses API input item. Messages, function calls and their outputs are counted; other items are kept but not counted. */
+export type ResponseInputItem =
+  | string
+  | { role: string, content: MessageContent, type?: 'message', [key: string]: unknown }
+  | { type: 'function_call' | 'custom_tool_call', call_id: string, name: string, arguments?: string, input?: string, [key: string]: unknown }
+  | { type: 'function_call_output' | 'custom_tool_call_output', call_id: string, output: unknown, [key: string]: unknown }
+  | { type: string, [key: string]: unknown }
+
+export interface ResponsesBody {
+  model: string | string[]
+  input: string | ResponseInputItem[]
+  instructions?: string
+  tools?: Tool[]
+  max_output_tokens?: number
+  opts?: TokenOpts
+  [key: string]: unknown
+}
+
+export type RequestBody = CompletionBody | ResponsesBody | EmbeddingBody
+
 export interface ValidateResult {
+  kind: RequestKind
   tokenLimit: number
   tokenTotal: number
   valid: boolean
@@ -119,6 +152,9 @@ export interface Usage {
 
 export interface CostEstimate {
   model: string
+  tier: PricingTier
+  /** true when long-context rates applied. */
+  longContext: boolean
   inputTokens: number
   cachedInputTokens: number
   outputTokens: number
@@ -129,6 +165,17 @@ export interface CostEstimate {
   /** USD for output tokens. */
   output: number
   total: number
+}
+
+export interface ChunkOptions {
+  /** Picks the tokenizer. Default 'text-embedding-3-small'. */
+  model?: string
+  /** Most tokens per chunk. Default 512. */
+  maxTokens?: number
+  /** Tokens of trailing context repeated at the start of the next chunk. Default 0. */
+  overlap?: number
+  /** Boundaries to split on, largest first. */
+  separators?: string[]
 }
 
 export interface ImageSize {
@@ -176,11 +223,11 @@ export interface OpenAITokensClient {
 }
 
 // wrappers
-export function validateWrapper(body: CompletionBody | EmbeddingBody): ValidateResult
+export function validateWrapper(body: RequestBody): ValidateResult
 export function validateMessage(content?: string, model?: string): boolean
-export function truncateWrapper(body: CompletionBody | EmbeddingBody): CompletionBody | EmbeddingBody | string
+export function truncateWrapper<T extends RequestBody>(body: T): Omit<T, 'opts'> | string
 export function truncateMessage(content: string, model?: string, limit?: number): string
-export function dynamicWrapper(body: CompletionBody | EmbeddingBody): CompletionBody | EmbeddingBody | string
+export function dynamicWrapper<T extends RequestBody>(body: T): Omit<T, 'opts' | 'model'> & { model: string } | string
 export function createClient(config?: ClientConfig): OpenAITokensClient
 
 // counters
@@ -188,7 +235,10 @@ export function countTokens(text?: MessageContent, model?: string): number
 export function countMessageTokens(messages?: Message[], model?: string, options?: { tools?: Tool[] }): number
 export function countToolTokens(tools?: Tool[], model?: string): number
 export function countImageTokens(image?: ImageSize, model?: string): number
-export function estimateCost(model: string, usage?: Usage): CostEstimate
+export function countRequestTokens(body: RequestBody): number
+export function getRequestKind(body: RequestBody): RequestKind
+export function estimateCost(model: string, usage?: Usage, options?: { tier?: PricingTier }): CostEstimate
+export function chunkText(text: string, options?: ChunkOptions): string[]
 
 // tokenizer
 export function encode(text: string, model?: string): number[]
